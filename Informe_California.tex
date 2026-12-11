@@ -1,0 +1,331 @@
+\documentclass[a4paper, 10pt]{article}
+
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, babel}
+\usepackage[spanish, es-nodecimaldot, es-tabla]{babel}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[font=footnotesize, labelfont=small]{caption}
+\captionsetup{width=1\linewidth}
+
+\usepackage{geometry}
+\geometry{margin=1.9cm}
+
+\usepackage{parskip}
+\setlength{\parskip}{0.4cm}
+\setlength{\parindent}{0pt}
+
+\graphicspath{{figuras_california/}}
+
+\begin{document}
+
+%------------------------------------------------------------
+%	CARÁTULA
+%------------------------------------------------------------
+\begin{center}
+{\LARGE ¿Cuánto vale una zona?\\[0.2cm] Precios de vivienda en California con Machine Learning}
+\end{center}
+
+\rule{\textwidth}{1pt}
+\begin{center}
+\textit{Todos los modelos están equivocados, pero algunos son útiles.}\\
+\textit{George E. P. Box}
+\end{center}
+\rule{\textwidth}{1pt}
+
+Imaginemos a un analista de crédito en California a principios de los años noventa. Sobre su escritorio hay una pila de solicitudes, y cada una trae una casa como garantía con un valor que alguien declaró. Algunas cifras parecen razonables y otras no tanto, pero no hay tiempo de mandar a un tasador a cada casa. El analista solo sabe en qué zona está cada una y lo que el censo dice de esa zona. La pregunta de este proyecto nació de esa escena: \emph{con lo que el censo sabe de una zona, ¿podemos estimar cuánto valen sus casas y avisar cuando un valor declarado parezca demasiado alto?}
+
+Para responderla construimos un \textbf{modelo de aprendizaje automático supervisado}, específicamente uno de regresión. Este documento cuenta cómo lo construimos, qué encontramos, qué decisiones tomamos y hasta dónde podemos confiar en él.
+
+%============================================================
+\section*{¿Por qué importa este problema?}
+%============================================================
+
+Un valor de referencia rápido le permitiría al analista ordenar su trabajo: revisar primero las solicitudes cuyo valor declarado se ve inflado y dejar para después las que cuadran con su zona. Pero en ese uso no todos los errores pesan igual. Si el modelo dice que una zona vale más de lo que vale, es decir, si \textbf{sobrestima}, el analista podría aceptar una garantía que no alcanza para cubrir el préstamo. Si el modelo se queda corto, lo peor que pasa es que el analista revisa una solicitud que no lo necesitaba. A lo largo del proyecto vamos a tratar a la sobrestimación como el error más grave.
+
+%============================================================
+\section*{Nuestros datos}
+%============================================================
+
+Trabajamos con un archivo público del censo de Estados Unidos de 1990, preparado por los investigadores Kelley Pace y Ronald Barry y modificado después por Aurélien Géron para su libro de \emph{machine learning}. Tiene \textbf{20,640 filas}, y cada fila no es una casa sino una \textbf{zona}: un grupo de manzanas donde viven entre 600 y 3,000 personas. De cada zona sabemos dónde está (su longitud y su latitud), la edad típica de sus casas, cuántos cuartos, recámaras, personas y hogares hay en total, el ingreso típico de sus hogares y qué tan cerca queda del mar. Lo que queremos predecir es el \textbf{valor mediano de sus viviendas}: el precio que queda justo a la mitad cuando las ordenamos de la más barata a la más cara.
+
+Al revisar los datos encontramos varias rarezas. Faltaba el número de recámaras en 207 zonas. La categoría ``isla'' solo tenía 5 zonas. Y, sobre todo, varias columnas parecían tener un techo: 1,273 zonas tenían exactamente 52 años de antigüedad, 49 tenían el ingreso máximo y \textbf{965 zonas valían exactamente 500,001 dólares}. No eliminamos ninguna zona: no había repetidas, y los valores raros parecían reales o eran topes del censo.
+
+%============================================================
+\section*{Valor mediano de las viviendas}
+%============================================================
+
+Antes de buscar relaciones miramos la forma del precio. La mitad central de las zonas vale entre unos 120 y 265 mil dólares, pero hay una cola larga de zonas caras y, al final, una barra solitaria: las 965 zonas del tope.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{precio.png}
+\caption{Cómo se reparte el precio de las 20,640 zonas. A la izquierda, en dólares; a la derecha, en escala logarítmica, donde cada paso del eje multiplica en lugar de sumar. La flecha roja señala las zonas que valen exactamente 500,001 dólares.}
+\end{figure}
+
+La gráfica de la izquierda muestra la cola hacia los precios altos. En la de la derecha, que estira las zonas baratas y aprieta las caras, el precio se ve casi simétrico; por eso los modelos aprendieron a predecir el logaritmo del precio, que es como pensar en porcentajes y no en dólares: equivocarse por 10 mil dólares es grave en una zona de 100 mil y casi nada en una de 450 mil. La barra del tope nos dice que el censo recortó los precios: ``500,001'' significa, muy probablemente, ``500 mil o más''. Con un cálculo que trata a esas zonas como ``al menos 500 mil'', estimamos que en realidad valdrían unos 599 mil dólares en mediana. Decidimos conservarlas y medir su error por separado, sabiendo que con ellas el modelo tenderá a quedarse corto, que es el error menos grave para nuestro uso.
+
+También encontramos precios que se repiten demasiado: el 7.1\% de las zonas tiene un precio múltiplo de 12,500 dólares, unas nueve veces más de lo esperado. Sospechamos que el censo preguntó el valor por rangos; no lo podemos comprobar, pero nos avisa que \textbf{ningún modelo podrá atinar al centavo}.
+
+%============================================================
+\section*{Análisis multivariado}
+%============================================================
+
+Después comparamos el precio con cada característica, ya solo con los datos de estudio (más adelante explicamos por qué). Una sola variable mostró una relación clara.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{dispersion.png}
+\caption{El precio de cada zona (eje vertical) frente a cada característica (eje horizontal), con las 16,512 zonas de estudio. Cada punto es una zona; la línea roja punteada es el tope de 500 mil dólares.}
+\end{figure}
+
+El ingreso es la única característica cuyos puntos suben de izquierda a derecha: las zonas donde los hogares ganan más tienen casas más caras. Los totales de la zona, como los cuartos o las personas, forman nubes sin dirección, porque una zona grande no es ni más cara ni más barata que una pequeña. La longitud y la latitud forman dos columnas, y para entenderlas hay que verlas juntas, como un mapa.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.62\linewidth]{mapa.png}
+\caption{Las zonas de estudio sobre el relieve de California, pintadas según su precio: morado para las baratas y amarillo para las que llegan a 500 mil dólares. El mar está en azul y los estados vecinos en gris.}
+\end{figure}
+
+El mapa fue uno de los hallazgos más importantes. Las zonas caras se concentran en la costa, alrededor de la bahía de San Francisco y de Los Ángeles, mientras que el valle central y la Sierra Nevada son casi todo morado. Pero estar junto al mar no basta: la costa norte también es barata. Por eso la \textbf{correlación}, un número entre $-1$ y $1$ que mide si dos variables suben o bajan juntas, engaña con la ubicación. El ingreso tiene una correlación de 0.69 con el precio, mientras que la latitud apenas llega a $-0.17$; aun así, la ubicación importa muchísimo, solo que de una forma que no siempre sube ni siempre baja.
+
+Con las dos pistas más fuertes construimos una \textbf{regla sencilla}, algo que cualquiera podría calcular con una tabla: dividir las zonas por tramos de ingreso, separar las de tierra adentro de las cercanas al agua y darle a cada grupo el precio mediano de sus zonas. Son 14 grupos en total.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{regla.png}
+\caption{La regla sencilla. Cada punto es una zona de estudio; las líneas negras son el precio que la regla le da a cada tramo de ingreso, a la izquierda para tierra adentro y a la derecha para las zonas cercanas al agua.}
+\end{figure}
+
+La regla sigue bien la subida, pero dentro de cada tramo los precios se reparten por todos lados: con el mismo ingreso hay zonas de menos de 100 mil y otras en el tope, y la regla les da a todas el mismo precio. Esta regla se convirtió en el rival a vencer. Si un modelo complicado no le gana, no vale la pena.
+
+%============================================================
+\section*{Cómo evitar hacernos trampa}
+%============================================================
+
+Un modelo puede parecer brillante solo porque ya vio las respuestas. Para evitarlo, antes de explorar las relaciones con el precio separamos las zonas en tres grupos, como quien se prepara para un examen: el 80\% para \textbf{estudiar} (entrenamiento), el 10\% para un \textbf{examen de práctica} (validación) y el 10\% para el \textbf{examen final} (prueba), que nadie vio hasta el último momento. La revisión de los datos y la limpieza se hicieron antes de separar, pero solo con reglas fijas que no dependen de qué zonas caen en cada grupo.
+
+Para comparar modelos con el material de estudio usamos la \textbf{validación cruzada}: partimos las zonas de estudio en cinco pedazos, entrenamos con cuatro y calificamos con el que quedó fuera, hasta que cada pedazo sirvió de examen una vez. Es como presentar cinco exámenes de práctica distintos del mismo temario: la calificación no depende de la suerte de uno solo. Además, todos los pasos que aprenden algo de los datos, como rellenar las recámaras faltantes con la mediana o poner las columnas en la misma escala, se hicieron dentro de un \emph{Pipeline} que los aprende solo con las zonas de estudio.
+
+%============================================================
+\section*{Cómo calificamos a un modelo}
+%============================================================
+
+Un modelo de precios nunca atina al dólar exacto; lo que importa es por cuánto se equivoca. El \textbf{error} de una zona es la diferencia entre el precio que predice el modelo y el precio real. Con los errores de todas las zonas calculamos cuatro medidas. La principal es el \textbf{error promedio} (MAE): en promedio, ¿por cuántos dólares se equivoca? El \textbf{error cuadrático medio} (MSE) eleva cada error al cuadrado antes de promediar, de modo que un error grande pesa muchísimo más que varios pequeños; como queda en ``dólares al cuadrado'', no se puede leer directamente, y por eso usamos su raíz, el RMSE, que regresa a dólares. Si el RMSE queda muy por encima del MAE, el modelo comete errores grandes de vez en cuando. Por último, el \textbf{R²} dice qué parte de las diferencias de precio entre zonas logra explicar el modelo: 1 sería perfecto y 0 equivale a predecir siempre el promedio.
+
+%============================================================
+\section*{Revisamos 8 modelos}
+%============================================================
+
+Pusimos a competir dos referencias y ocho modelos, del más sencillo al más complejo: rectas (regresión lineal y Ridge), modelos que buscan zonas parecidas (vecinos más cercanos y una red neuronal), un árbol de decisión, que hace preguntas de sí o no, y tres modelos que combinan muchos árboles (bosque aleatorio, \emph{Gradient Boosting} y XGBoost).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{modelos.png}
+\caption{Error promedio (izquierda) y RMSE (derecha) de cada modelo en la validación cruzada con las zonas de estudio. Las barras grises son las referencias y la línea punteada marca a la regla sencilla.}
+\end{figure}
+
+Predecir siempre el precio mediano se equivoca por 88,535 dólares; la regla sencilla baja ese error a 52,028. Todos los modelos le ganan a la regla en error promedio, pero los tres que combinan árboles quedaron muy por delante, entre 30,202 y 31,829 dólares. La mayor ganancia estuvo en las zonas cercanas al agua, donde los modelos sí distinguen la costa norte de la bahía de San Francisco. 
+
+%============================================================
+\section*{Ajuste de hiperparámetros}
+%============================================================
+
+Cada modelo tiene \textbf{perillas}, que en el lenguaje técnico se llaman hiperparámetros: decisiones que tomamos antes de entrenar, como cuántos árboles usar o qué tan grande es cada paso al corregir errores. Para los tres mejores probamos 25 combinaciones de perillas elegidas al azar, como probar 25 recetas distintas de un mismo platillo, y calificamos cada una en el examen de práctica.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{ajuste.png}
+\caption{Las 25 recetas de cada modelo, calificadas con su error promedio en el examen de práctica. La X negra son las perillas de fábrica; el número en negritas, la mejor receta.}
+\end{figure}
+
+Afinar ayudó sobre todo a los modelos que corrigen errores paso a paso. El ganador fue \textbf{XGBoost}, que bajó su error en el examen de práctica de 30,964 a 28,422 dólares. XGBoost construye 754 árboles pequeños, uno tras otro, y cada uno se concentra en lo que los anteriores todavía fallan, como un alumno que repasa justo las preguntas que se equivocó en el simulacro, con un profesor que no lo deja memorizar respuestas. Su ventaja sobre \emph{Gradient Boosting} fue pequeña, de unos 800 dólares, pero apareció tanto en la competencia como en el ajuste.
+
+%============================================================
+\section*{El margen para no pasarnos del precio}
+%============================================================
+
+El modelo da su mejor estimación, pero esa estimación se pasa del precio real en más o menos la mitad de las zonas. Como pasarse es el error más grave, la herramienta da además un \textbf{valor conservador}: la estimación menos un porcentaje fijo, el \textbf{margen}. Si el modelo dice 200 mil dólares y el margen es de 20\%, el valor conservador es de 160 mil. La regla sencilla no tiene nada parecido; el margen es una perilla que decide qué tan seguido nos pasamos. Fijamos la meta de que el valor conservador no se pase del precio real en 9 de cada 10 zonas y buscamos, en el examen de práctica, el margen más pequeño que la cumpliera.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{margen.png}
+\caption{Lo que se gana y lo que cuesta el margen, en el examen de práctica. A la izquierda, el porcentaje de zonas en las que el valor conservador no se pasa del precio real; la línea gris es la meta del 90\%. A la derecha, cuánto se queda corto en promedio. El punto negro es el margen elegido.}
+\end{figure}
+
+La curva verde sube rápido al principio y después se aplana, mientras que la roja crece cada vez más rápido: los primeros puntos de margen evitan muchas sobrestimaciones y los últimos casi ninguna. El margen que cumple la meta es de \textbf{19.1\%}. Su precio es quedarse corto por unos 44 mil dólares en promedio, el costo de la seguridad.
+
+%============================================================
+\section*{El examen final (datos de prueba) y las métricas de nuestro modelo}
+%============================================================
+
+Con el modelo, sus perillas y el margen ya fijos, abrimos por única vez las 2,064 zonas del examen final.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{prueba.png}
+\caption{El examen final. Cada punto es una zona que ningún modelo había visto: su precio predicho contra su precio real. Si el modelo fuera perfecto, todos los puntos caerían sobre la diagonal. En rojo, las zonas del tope.}
+\end{figure}
+
+La regla solo puede dar 14 precios distintos, por eso forma columnas, y dentro de cada columna los precios reales se reparten por todas partes. Los puntos de XGBoost se pegan a la diagonal. En números, \textbf{XGBoost se equivocó por 27,838 dólares en promedio, contra 51,798 de la regla}, un 46\% menos, y explicó el 85\% de las diferencias de precio entre zonas, contra el 56\% de la regla. Estas cifras casi calcan las del examen de práctica, así que no fue suerte.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{final.png}
+\caption{Resumen del examen final: el error promedio de la regla y del modelo (izquierda) y el porcentaje de zonas en las que cada opción se pasa del precio real (derecha).}
+\end{figure}
+
+La gráfica de la derecha es la que más le importa al analista. La regla y el modelo sin margen se pasan del precio real en cerca de la mitad de las zonas. Con el margen del 19.1\%, el valor conservador solo se pasó en el \textbf{9\%}: la meta se cumplió también con zonas nuevas. Dicho como cuenta de negocio, de cada 100 solicitudes la regla daría un valor de referencia por encima del real en unas 49; el valor conservador del modelo, en unas 9.
+
+%============================================================
+\section*{En qué se fija el modelo y dónde falla}
+%============================================================
+
+Para saber en qué se apoya el modelo revolvimos los valores de una característica a la vez, como barajar una sola columna de la tabla, y medimos cuánto empeoraba. Si el error sube mucho, el modelo dependía de esa característica.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.62\linewidth]{importancia.png}
+\caption{Cuántos dólares sube el error promedio del modelo al revolver cada característica, en las zonas del examen final.}
+\end{figure}
+
+El modelo se fija sobre todo en \textbf{dónde está la zona}: al revolver la longitud el error sube 36,312 dólares, y con la latitud 35,271. Le sigue el ingreso, con 26,876. La antigüedad de las casas casi no le importa. Esto no quiere decir que la ubicación \emph{cause} el precio; solo que el modelo se apoya en ella para predecirlo.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.55\linewidth]{errores.png}
+\caption{Error promedio del modelo según el precio real de las zonas del examen final. La barra roja son las zonas del tope.}
+\end{figure}
+
+El error crece con el precio: unos 12 mil dólares en las zonas de menos de 100 mil y unos 59 mil en las de 300 a 500 mil. El modelo tiende a jalar todas las zonas hacia el centro, de modo que se pasa un poco con las baratas y se queda corto con las caras. Sus peores errores fueron zonas que valen 450 mil dólares o más pero donde los hogares ganan poco; el modelo confió en el ingreso y se quedó corto por más de 260 mil dólares. Son casos que con estos datos no hay forma de reconocer.
+
+%============================================================
+\section*{¿Cómo ayudaría nuestro modelo en el mundo real?}
+%============================================================
+
+Juntamos todo en una herramienta que recibe los datos de una zona y, si se tiene, el valor declarado. Antes de responder revisa que los datos tengan sentido, y si algo queda fuera de lo que el modelo conoce, avisa. Después da la estimación, el valor conservador y una recomendación.
+
+Un ejemplo muestra dónde aporta. Tomemos dos zonas inventadas con exactamente las mismas características, salvo que una está junto a la bahía de San Francisco y la otra en la costa norte, y supongamos que en las dos alguien declaró un valor de 140 mil dólares. Para la regla son la misma zona, porque tienen el mismo ingreso y las dos están cerca del agua: les da 196,900 dólares a ambas, y el valor declarado no levantaría sospechas en ninguna. El modelo, en cambio, las separa por casi 100 mil dólares: estima 177,900 para la de la bahía, cuyo valor declarado considera razonable, y 80,300 para la de la costa norte, cuyo valor conservador es de apenas 64,900. La herramienta pide revisar esa solicitud. Es justo el tipo de caso que un analista querría ver primero.
+
+
+%============================================================
+\section*{Limitaciones}
+%============================================================
+
+Los precios son de 1990, así que sirve para aprender, no para decidir créditos hoy. El tope esconde cuánto valen en realidad las zonas más caras. Las zonas vecinas se parecen mucho entre sí, y como la separación fue al azar, algunas vecinas pudieron quedar una en el grupo de estudio y otra en el examen final, lo que haría que el resultado sea un poco optimista. Las cinco islas quedaron todas en el grupo de estudio, así que no sabemos cómo le va al modelo con ellas. Tampoco conocemos la licencia de uso de los datos. Y, sobre todo, el modelo no se ha probado con analistas ni con avalúos reales; decidir créditos según la ubicación, además, puede tratar injustamente a barrios enteros, algo que habría que revisar antes de usarlo.
+
+%============================================================
+\section*{Flujo de trabajo}
+%============================================================
+
+\begin{figure}[H]
+\centering
+\shorthandoff{<>}\hyphenpenalty=10000 %
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[>=Stealth,
+  caja/.style={draw, rounded corners, font=\footnotesize, align=center,
+               text width=3.3cm, minimum height=1.6cm},
+  entender/.style={caja, fill=blue!8},
+  preparar/.style={caja, fill=orange!12},
+  modelar/.style={caja, fill=green!10},
+  usar/.style={caja, fill=violet!10},
+  etiq/.style={font=\scriptsize, align=center}]
+
+% Fila 1
+\node[entender] (a1) at (0,0)    {\textbf{El problema}\\¿cuánto vale una zona\\y cuándo dudar de\\un valor declarado?};
+\node[entender] (a2) at (4,0)    {\textbf{Nuestra meta}\\estimar el precio y\\no pasarse en 9\\de cada 10 zonas};
+\node[preparar] (a3) at (8,0)    {\textbf{Los datos}\\20,640 zonas del\\censo de 1990\\ninguna eliminada};
+\node[preparar] (a4) at (12,0)   {\textbf{La exploración}\\965 zonas en el\\tope de 500 mil};
+
+% Fila 2
+\node[preparar] (b1) at (12,-2.6) {\textbf{La separación}\\80\% estudiar\\10\% práctica\\10\% examen final};
+\node[preparar] (b2) at (8,-2.6)  {\textbf{La regla sencilla a mejorar}\\ingreso y lugar\\14 grupos\\52,028 dólares};
+\node[preparar] (b3) at (4,-2.6)  {\textbf{La preparación}\\medidas por hogar\\logaritmo del precio};
+\node[modelar]  (b4) at (0,-2.6)  {\textbf{Entrenar modelos y compararlos}\\8 modelos\\5 exámenes cada uno};
+
+% Fila 3
+\node[modelar] (c1) at (0,-5.8)  {\textbf{Ajustar hiperparámetros de los mejores modelos y elegir al mejor}\\25 recetas\\gana XGBoost\\28,422 dólares};
+\node[modelar] (c2) at (4,-5.8)  {\textbf{Definir un margen para el mejor modelo}\\19.1\% para no\\pasarse en 9 de 10};
+\node[usar]    (c3) at (8,-5.8)  {\textbf{El examen final para el mejor modelo}\\27,838 contra 51,798\\se pasa en el 9\%};
+\node[usar]    (c4) at (12,-5.8) {\textbf{Crear una herramienta de uso para nuestro modelo}\\avisa qué revisar\\falta probarla con\\datos actuales};
+
+\draw[->] (a1) -- (a2);
+\draw[->] (a2) -- (a3);
+\draw[->] (a3) -- (a4);
+\draw[->] (a4) -- (b1);
+\draw[->] (b1) -- (b2);
+\draw[->] (b2) -- (b3);
+\draw[->] (b3) -- (b4);
+\draw[->] (b4) -- node[etiq, right=3pt]{los 3\\mejores} (c1);
+\draw[->] (c1) -- (c2);
+\draw[->] (c2) -- (c3);
+\draw[->] (c3) -- (c4);
+\draw[->, dashed, rounded corners] (c4.east) -- (14.3,-5.8) -- (14.3,1.3)
+  -- node[etiq, above]{con datos nuevos, el ciclo vuelve a empezar} (0,1.3) -- (a1.north);
+
+% Leyenda
+\node[entender, minimum height=0.6cm, text width=2.4cm] at (1,-7.7) {Entender};
+\node[preparar, minimum height=0.6cm, text width=2.4cm] at (4.5,-7.7) {Preparar};
+\node[modelar, minimum height=0.6cm, text width=2.4cm] at (8,-7.7) {Modelar};
+\node[usar, minimum height=0.6cm, text width=2.4cm] at (11.5,-7.7) {Evaluar y usar};
+\end{tikzpicture}%
+}
+\caption{El ciclo de datos del proyecto. Se lee como una serpiente: de izquierda a derecha en la primera fila, de derecha a izquierda en la segunda y otra vez de izquierda a derecha en la tercera. Los colores agrupan las etapas.}
+\end{figure}
+
+El esquema se lee como un flujo de trabajo, y cada caja es una etapa que no podía saltarse. Los colores agrupan las etapas en cuatro momentos, y cada momento responde una pregunta distinta.
+
+Las cajas azules responden \emph{¿qué queremos lograr?} Todo empezó por el problema del analista, no por los datos. De ahí salió la meta que guió las decisiones: estimar el precio de una zona y, sobre todo, no pasarnos del precio real en 9 de cada 10 zonas. Sin esa meta no habríamos sabido qué error cuidar ni cuánto margen poner.
+
+Las cajas naranjas responden \emph{¿con qué trabajamos y qué tan confiable es?} Revisamos las 20,640 zonas y no eliminamos ninguna. La exploración encontró la rareza más importante, las 965 zonas del tope, y decidimos conservarlas. Después separamos los datos en tres grupos para que el examen final fuera honesto, y solo con las zonas de estudio encontramos las dos pistas más fuertes, el ingreso y la ubicación, con las que armamos la regla sencilla que falla por 52 mil dólares. La preparación agregó medidas por vivienda y enseñó a los modelos a pensar en porcentajes con el logaritmo del precio.
+
+Las cajas verdes responden \emph{¿qué modelo y con qué ajustes?} Ocho modelos presentaron cinco exámenes cada uno con el material de estudio, y los tres mejores pasaron al ajuste, donde probamos 25 recetas de perillas en el examen de práctica; ganó XGBoost. Con el mismo examen de práctica elegimos el margen del 19.1\%, la perilla que convierte la estimación en un valor conservador.
+
+Las cajas moradas responden \emph{¿funciona y para qué sirve?} En el examen final, abierto una sola vez, el modelo se equivocó por 27,838 dólares contra 51,798 de la regla, y con su margen solo se pasó del precio real en el 9\% de las zonas. Con eso construimos la herramienta que avisa qué solicitudes revisar. La última caja es la más honesta: antes de usarla falta probarla con datos actuales y avalúos reales.
+
+La flecha punteada que regresa al principio recuerda que un modelo nunca está terminado. Cuando lleguen datos nuevos hay que volver a recorrer la serpiente: revisar si el problema sigue siendo el mismo, si los datos cambiaron y si el modelo y el margen siguen cumpliendo la meta.
+
+%============================================================
+\section*{El modelo que elegimos y sus cifras}
+%============================================================
+
+El modelo final es \textbf{XGBoost}: una fila de 754 árboles pequeños en la que cada árbol corrige lo que los anteriores todavía fallan, aprendiendo con pasos cortos. Lo elegimos porque fue el mejor en la competencia y en el ajuste, porque es el que mejor trata a las zonas del tope y porque mantuvo su resultado en el examen final. Su respuesta viaja siempre con el margen del 19.1\%, que la convierte en un valor conservador.
+
+Cada cifra que reportamos responde una pregunta distinta. La tabla las reúne, medidas en el examen final con 2,064 zonas que el modelo nunca vio.
+
+\begin{table}[H]
+\centering
+\caption{Las cifras del modelo final en el examen final y qué significan.}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{2.2cm}L@{}}
+\toprule
+Medida & Resultado & Qué significa  \\
+\midrule
+Error promedio (MAE) & 27,838 dólares & En promedio, el modelo se equivoca por unos 28 mil dólares en cada zona.  \\
+\addlinespace
+Error cuadrático medio (MSE) & 2,023,127,014 & Los errores elevados al cuadrado y promediados; castiga mucho los errores grandes, pero en ``dólares al cuadrado'' no se puede leer. \\
+\addlinespace
+Raíz del MSE (RMSE) & 44,979 dólares & El MSE regresado a dólares. Queda por encima del error promedio porque hay errores grandes, sobre todo en zonas caras.  \\
+\addlinespace
+R² & 0.85 & El modelo explica el 85\% de las diferencias de precio entre zonas; la regla, el 56\%. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%============================================================
+\section*{¿Y esto de qué nos sirve?}
+%============================================================
+
+En estos datos, un modelo que mira juntas la ubicación, el ingreso y el tamaño de las viviendas estima el precio típico de una zona con la mitad del error de una regla sencilla, y con su margen rara vez se pasa del precio real. La ganancia está en distinguir zonas que una tabla trata como iguales, como la costa norte y la bahía de San Francisco. Eso lo convierte en una buena idea para ordenar qué solicitudes revisar primero, no en un sustituto del tasador ni del analista.
+
+El siguiente paso no es buscar un modelo más complicado, sino conseguir datos actuales, compararlo contra avalúos reales y revisar que no trate injustamente a ningún barrio. Lo que aprendimos es en qué casos puede ser útil.
+
+\end{document}

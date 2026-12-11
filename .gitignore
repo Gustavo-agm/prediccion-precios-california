@@ -1,0 +1,19 @@
+# Python / Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv*/
+venv/
+.env
+
+# LaTeX auxiliares
+*.aux
+*.log
+*.synctex.gz
+*.out
+*.toc
+
+# Respaldos y temporales
+respaldo/
+~$*
+desktop.ini
